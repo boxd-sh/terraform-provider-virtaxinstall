@@ -1,0 +1,91 @@
+# The provider's checks, on every push to main and every pull request. Every action is pinned by commit, with its
+# version in a comment; each job is given only what it reads. Go is 1.26.12, here and in every workflow: the newest
+# macOS refuses a program linked by a Go before 1.24, which writes no LC_UUID (dyld: missing LC_UUID load command).
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions: {}
+
+jobs:
+  # Formatting, vet and every test, on Linux and macOS, x86-64 and arm64; the docs' test among them, which fails when
+  # docs/ is not what the provider's table writes.
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.26.12
+          cache: false
+      - name: Formatting
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; echo "::error::gofmt would change the files above" >&2; exit 1; }
+      - name: Vet
+        run: go vet ./...
+      - name: Tests
+        run: go test ./...
+
+  # The newest published release of Virtax: its example cluster files given to the provider, and its virtax-install
+  # taking, in a dry run, what is rendered from them and the kept every-name file.
+  release:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.26.12
+          cache: false
+      - name: Fetch the newest release's example files and virtax-install
+        run: |
+          set -euo pipefail
+          version=$(scripts/virtax-release latest "$RUNNER_TEMP/virtax")
+          echo "the newest published release of Virtax is $version"
+      - name: The provider against that release
+        env:
+          VIRTAX_EXAMPLES: ${{ runner.temp }}/virtax
+          VIRTAX_INSTALL: ${{ runner.temp }}/virtax/virtax-install
+        run: go test -count=1 -v -run 'TestRendersEachFixtureValueForValue|TestTheReleasesInstallerTakesWhatIsRendered' ./internal/provider
+
+  # Every stack under examples/, valid for Terraform and for OpenTofu with the provider built here; the ones that make
+  # nothing applied by both, and what they render taken by the newest release's virtax-install in a dry run.
+  examples:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.26.12
+          cache: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: 1.13.12
+          tofu_wrapper: false
+      - name: Fetch the newest release's virtax-install
+        run: scripts/virtax-release latest "$RUNNER_TEMP/virtax"
+      - name: terraform validate and tofu validate of every example, and the ones that make nothing applied
+        env:
+          VIRTAX_INSTALL: ${{ runner.temp }}/virtax/virtax-install
+        run: scripts/validate-examples

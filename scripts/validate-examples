@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Every stack under examples/, checked by terraform validate and by tofu validate against the provider built from
+# this checkout: Terraform finds it through dev_overrides, OpenTofu, which asks its registry at init even for an
+# overridden provider, through a filesystem mirror. The stacks that make nothing (examples/cluster and
+# examples/readme, the README's example) are applied too, by both tools, and when VIRTAX_INSTALL names a release's
+# virtax-install, what each renders is given to it, as the README gives it: virtax-install up - --dry-run. Both tools
+# are taken from PATH.
+#
+#   scripts/validate-examples
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+name=terraform-provider-virtaxinstall
+CGO_ENABLED=0 go build -o "$work/bin/$name" .
+mirror="$work/mirror/registry.opentofu.org/boxd-sh/virtaxinstall/0.0.1/$(go env GOOS)_$(go env GOARCH)"
+mkdir -p "$mirror"
+cp "$work/bin/$name" "$mirror/${name}_v0.0.1"
+cat >"$work/terraform.tfrc" <<TFRC
+provider_installation {
+  dev_overrides {
+    "registry.terraform.io/boxd-sh/virtaxinstall" = "$work/bin"
+  }
+  direct {}
+}
+TFRC
+cat >"$work/tofu.tfrc" <<TFRC
+provider_installation {
+  filesystem_mirror {
+    path    = "$work/mirror"
+    include = ["registry.opentofu.org/boxd-sh/virtaxinstall"]
+  }
+  direct {
+    exclude = ["registry.opentofu.org/boxd-sh/virtaxinstall"]
+  }
+}
+TFRC
+
+terraform fmt -check -recursive examples
+for stack in examples/*/; do
+    case "$stack" in examples/provider/ | examples/data-sources/) continue ;; esac
+    for tool in terraform tofu; do
+        copy="$work/stack-$tool-$(basename "$stack")"
+        cp -r "$stack" "$copy"
+        TF_CLI_CONFIG_FILE="$work/$tool.tfrc" "$tool" -chdir="$copy" init -backend=false -input=false >/dev/null
+        TF_CLI_CONFIG_FILE="$work/$tool.tfrc" "$tool" -chdir="$copy" validate -no-color
+        echo "$tool validate $stack: valid"
+        case "$stack" in examples/cluster/ | examples/readme/) ;; *) continue ;; esac
+        TF_CLI_CONFIG_FILE="$work/$tool.tfrc" "$tool" -chdir="$copy" apply -auto-approve -input=false -no-color >/dev/null
+        TF_CLI_CONFIG_FILE="$work/$tool.tfrc" "$tool" -chdir="$copy" output -raw cluster >"$copy.toml"
+        echo "$tool apply $stack: rendered"
+        if [ -n "${VIRTAX_INSTALL:-}" ]; then
+            said=$("$VIRTAX_INSTALL" up - --state "$copy.state" --dry-run <"$copy.toml" 2>&1) || {
+                printf '%s\n' "$said" >&2
+                echo "validate-examples: the installer refuses what $tool renders from $stack" >&2
+                exit 1
+            }
+            case "$said" in
+            *"a dry run reaches no host"*) echo "virtax-install up - --dry-run takes what $tool renders from $stack" ;;
+            *)
+                printf '%s\n' "$said" >&2
+                echo "validate-examples: the dry run of what $tool renders from $stack did not end as a dry run" >&2
+                exit 1
+                ;;
+            esac
+        fi
+    done
+done

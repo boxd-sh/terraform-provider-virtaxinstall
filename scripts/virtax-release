@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# What the provider's tests read of Virtax, fetched into <dir>: the installer's two example cluster files, and, for a
+# published release, its virtax-install for Linux x86-64, checked against the release's SHA256SUMS. A version must be
+# a published release (its manifest.json answers); latest is the newest published one, as the release bucket names it;
+# main is virtax's main, whose example files alone are fetched. The version fetched is printed.
+#
+#   scripts/virtax-release <X.Y.Z | latest | main> <dir>
+set -euo pipefail
+
+if [ $# -ne 2 ]; then
+    echo "usage: scripts/virtax-release <X.Y.Z | latest | main> <dir>" >&2
+    exit 2
+fi
+asked=$1
+dir=$2
+releases=https://storage.googleapis.com/virtax-releases/releases
+sources=https://raw.githubusercontent.com/boxd-sh/virtax
+mkdir -p "$dir"
+
+fetch() {
+    curl -fsSL --retry 3 -o "$2" "$1"
+}
+
+case "$asked" in
+main)
+    ref=main
+    ;;
+latest)
+    asked=$(curl -fsSL --retry 3 "$releases/latest" | tr -d '[:space:]')
+    if [ -z "$asked" ]; then
+        echo "virtax-release: $releases/latest names no release" >&2
+        exit 1
+    fi
+    ref=v$asked
+    ;;
+*)
+    ref=v$asked
+    ;;
+esac
+
+if [ "$ref" != main ] && ! curl -fsS --retry 3 -o /dev/null "$releases/$asked/manifest.json" 2>/dev/null; then
+    echo "virtax-release: $asked is no published release of Virtax: $releases/$asked/manifest.json does not answer" >&2
+    exit 1
+fi
+
+for name in cluster.example.toml single-node.example.toml; do
+    fetch "$sources/$ref/installer/$name" "$dir/$name"
+done
+
+if [ "$ref" != main ]; then
+    fetch "$releases/$asked/SHA256SUMS" "$dir/SHA256SUMS"
+    fetch "$releases/$asked/virtax-install-linux-x86_64" "$dir/virtax-install"
+    sum=$(awk '$2 == "virtax-install-linux-x86_64" { print $1 }' "$dir/SHA256SUMS")
+    if [ -z "$sum" ]; then
+        echo "virtax-release: the SHA256SUMS of $asked names no virtax-install-linux-x86_64" >&2
+        exit 1
+    fi
+    echo "$sum  $dir/virtax-install" | sha256sum --check --quiet
+    chmod +x "$dir/virtax-install"
+fi
+echo "$asked"

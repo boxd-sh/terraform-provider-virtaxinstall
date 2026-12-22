@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# The files of a version of the provider, as the Terraform Registry asks for them, written to <out>: for Linux and
+# macOS on x86-64 and arm64, built with cgo off, terraform-provider-virtaxinstall_<version>_<os>_<arch>.zip, each
+# holding terraform-provider-virtaxinstall_v<version>; terraform-provider-virtaxinstall_<version>_manifest.json; and
+# terraform-provider-virtaxinstall_<version>_SHA256SUMS of all of them. The version is stamped into the program.
+# Signing the sums is the release workflow's.
+#
+#   scripts/build <version> <out>
+set -euo pipefail
+
+if [ $# -ne 2 ]; then
+    echo "usage: scripts/build <version> <out>" >&2
+    exit 2
+fi
+version=$1
+mkdir -p "$2"
+out=$(cd "$2" && pwd)
+cd "$(dirname "$0")/.."
+name=terraform-provider-virtaxinstall
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+export CGO_ENABLED=0 GOFLAGS=-mod=readonly
+for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+    os=${platform%/*}
+    arch=${platform#*/}
+    mkdir -p "$work/$os-$arch"
+    GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$version" \
+        -o "$work/$os-$arch/${name}_v$version" .
+    touch -d @0 "$work/$os-$arch/${name}_v$version"
+    (cd "$work/$os-$arch" && zip -q -X "$out/${name}_${version}_${os}_${arch}.zip" "${name}_v$version")
+done
+cp terraform-registry-manifest.json "$out/${name}_${version}_manifest.json"
+(cd "$out" && sha256sum "${name}_${version}"_*.zip "${name}_${version}_manifest.json" >"${name}_${version}_SHA256SUMS")
+cat "$out/${name}_${version}_SHA256SUMS"

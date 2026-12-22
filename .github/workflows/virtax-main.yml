@@ -1,0 +1,30 @@
+# Every day, and by hand: the example cluster files of virtax's main given to the provider, so that a setting the
+# provider lacks fails here before the release that brings it.
+name: Virtax main
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  main:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.26.12
+          cache: false
+      - name: Fetch the example files of virtax's main
+        run: scripts/virtax-release main "$RUNNER_TEMP/virtax"
+      - name: The provider against them
+        env:
+          VIRTAX_EXAMPLES: ${{ runner.temp }}/virtax
+        run: go test -count=1 -v -run TestRendersEachFixtureValueForValue ./internal/provider
